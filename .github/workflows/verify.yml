@@ -85,7 +85,7 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS release (Developer ID signed)
+    name: macOS release (signed and notarized)
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -117,6 +117,26 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/fc-signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/fc-signing.p12"
+      - name: Notarize and staple application
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD || secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          app="build/macos/Build/Products/Release/fastcat_ssh.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarization.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarization.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait --output-format json > "$RUNNER_TEMP/notarization.json"
+          python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ['RUNNER_TEMP']) / 'notarization.json').read_text())
+          print('Notarization status:', result.get('status'))
+          if result.get('status') != 'Accepted':
+              raise SystemExit('Apple notarization was not accepted. Submission ID: ' + str(result.get('id')))
+          PYCODE
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
       - name: Package application
         run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/fastcat_ssh.app FastCat-SSH-macOS.zip
       - uses: actions/upload-artifact@v4
