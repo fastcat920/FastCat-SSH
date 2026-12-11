@@ -85,7 +85,7 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS release (ad hoc signed)
+    name: macOS release (Developer ID signed)
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -107,6 +107,16 @@ jobs:
           p.write_text(s)
           PYCODE
       - run: flutter build macos --release
+      - name: Sign with Developer ID certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: bash tool/sign_macos_ci.sh
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/fc-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/fc-signing.p12"
       - name: Package application
         run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/fastcat_ssh.app FastCat-SSH-macOS.zip
       - uses: actions/upload-artifact@v4
