@@ -96,6 +96,16 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Configure ad hoc signing for CI
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('macos/Runner.xcodeproj/project.pbxproj')
+          s = p.read_text().replace('"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";', '"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";')
+          s = s.replace('DEVELOPMENT_TEAM = 995AQ265K2;', 'DEVELOPMENT_TEAM = "";')
+          s = s.replace('CODE_SIGN_STYLE = Automatic;', 'CODE_SIGN_STYLE = Manual;')
+          p.write_text(s)
+          PYCODE
       - run: flutter build macos --release
       - name: Package application
         run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/fastcat_ssh.app FastCat-SSH-macOS.zip
@@ -158,6 +168,8 @@ jobs:
           path: build/ci/ios/FastCat-SSH-iOS-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+      - name: Install iOS simulator runtime
+        run: xcodebuild -downloadPlatform iOS
       - name: Build simulator application
         run: flutter build ios --simulator --debug
       - name: Package simulator application
