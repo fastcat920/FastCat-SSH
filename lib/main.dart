@@ -38,7 +38,7 @@ class _FastCatAppState extends State<FastCatApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'FastCat SSH',
+    title: 'FC SSH',
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
     themeMode: mode,

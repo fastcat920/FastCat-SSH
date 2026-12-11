@@ -1,4 +1,4 @@
-package com.fastcat.fastcat_ssh
+package com.fastcat.ssh
 
 import io.flutter.embedding.android.FlutterActivity
 

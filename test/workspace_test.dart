@@ -43,7 +43,10 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('添加服务器'));
     await tester.pumpAndSettle();
-    expect(find.text('保存'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('保存')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
@@ -66,6 +69,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('你的服务器工作区'), findsOneWidget);
     await tester.tap(find.text('工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('文件目录'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('目录历史'), findsOneWidget);
     expect(tester.takeException(), isNull);

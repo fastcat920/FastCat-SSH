@@ -51,6 +51,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_GETMINMAXINFO) {
+    const UINT dpi = GetDpiForWindow(hwnd);
+    RECT minimum = {0, 0, MulDiv(1000, dpi, 96), MulDiv(700, dpi, 96)};
+    AdjustWindowRectExForDpi(&minimum, GetWindowLong(hwnd, GWL_STYLE), FALSE,
+                            GetWindowLong(hwnd, GWL_EXSTYLE), dpi);
+    auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+    info->ptMinTrackSize.x = minimum.right - minimum.left;
+    info->ptMinTrackSize.y = minimum.bottom - minimum.top;
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

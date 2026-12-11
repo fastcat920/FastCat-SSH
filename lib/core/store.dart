@@ -69,6 +69,28 @@ class Store {
     return result;
   }
 
+  Future<List<Map<String, dynamic>>> commandHistory() async {
+    final value = await vault.read(key: 'command-history');
+    if (value == null) return [];
+    return (jsonDecode(value) as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .take(50)
+        .toList();
+  }
+
+  Future<void> saveCommandHistory(List<Map<String, dynamic>> entries) =>
+      vault.write(
+        key: 'command-history',
+        value: jsonEncode(entries.take(50).toList()),
+      );
+
+  Future<void> recordCommand(String body, bool newline) async {
+    final entries = await commandHistory();
+    entries.removeWhere((e) => e['body'] == body && e['newline'] == newline);
+    entries.insert(0, {'body': body, 'newline': newline});
+    await saveCommandHistory(entries);
+  }
+
   Future<String?> fingerprint(String endpoint) =>
       vault.read(key: 'fingerprint:$endpoint');
   Future<void> trust(String endpoint, String value) =>

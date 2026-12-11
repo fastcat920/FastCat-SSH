@@ -23,6 +23,10 @@ void main() {
         );
       await tester.pumpWidget(MaterialApp(home: Workspace(store: store)));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('文件目录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('文件目录'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('目录历史'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('删除历史 /one'));
@@ -64,6 +68,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Workspace(store: store)));
     await tester.pumpAndSettle();
     await tester.tap(find.text('工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('文件目录'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('目录历史'));
     await tester.pumpAndSettle();

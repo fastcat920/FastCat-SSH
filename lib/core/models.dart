@@ -83,13 +83,15 @@ class AppData {
   List<Host> hosts;
   List<Snippet> snippets;
   Map<String, List<String>> history, favorites;
-  double sidebar, terminalRatio;
+  double sidebar, terminalRatio, fileTerminalRatio, directoryWidth;
   String themeMode, terminalColor, themeColor, codeTheme;
   List<String> groups, collapsedGroups;
   List<String> categories;
+  List<String> recentHosts;
   bool showTerminalInfo;
 
   AppData({
+    List<String>? recentHosts,
     List<Host>? hosts,
     List<Snippet>? snippets,
     Map<String, List<String>>? history,
@@ -102,9 +104,12 @@ class AppData {
     List<String>? collapsedGroups,
     this.terminalColor = 'default',
     List<String>? categories,
-    this.sidebar = 250,
-    this.terminalRatio = .60,
-  }) : groups = {
+    this.sidebar = 239,
+    this.fileTerminalRatio = .55,
+    this.directoryWidth = 180,
+    this.terminalRatio = .8412705975233326,
+  }) : recentHosts = (recentHosts ?? []).toSet().take(30).toList(),
+       groups = {
          ...?groups,
          ...?hosts?.map((h) => h.group),
          if (groups == null) '个人设备',
@@ -126,6 +131,7 @@ class AppData {
 
   Map<String, dynamic> toJson() => {
     'schema': 1,
+    'recentHosts': recentHosts,
     'themeMode': themeMode,
     'showTerminalInfo': showTerminalInfo,
     'themeColor': themeColor,
@@ -139,6 +145,8 @@ class AppData {
     'history': history,
     'favorites': favorites,
     'sidebar': sidebar,
+    'fileTerminalRatio': fileTerminalRatio,
+    'directoryWidth': directoryWidth,
     'terminalRatio': terminalRatio,
   };
   factory AppData.fromJson(Map<String, dynamic> j) {
@@ -147,6 +155,7 @@ class AppData {
       (k, v) => MapEntry(k as String, (v as List).cast<String>()),
     );
     return AppData(
+      recentHosts: (j['recentHosts'] as List?)?.cast<String>(),
       showTerminalInfo: j['showTerminalInfo'] as bool? ?? true,
       themeColor:
           ['mint', 'blue', 'amber', 'purple', 'rose'].contains(j['themeColor'])
@@ -192,11 +201,17 @@ class AppData {
         ).values.expand((e) => e).toSet().take(100).toList(),
       },
       favorites: paths(j['favorites']),
-      sidebar: (j['sidebar'] as num? ?? 250).toDouble().clamp(200, 400),
-      terminalRatio: (j['terminalRatio'] as num? ?? .6).toDouble().clamp(
-        .25,
-        .85,
+      fileTerminalRatio: (j['fileTerminalRatio'] as num? ?? .55)
+          .toDouble()
+          .clamp(.25, .85),
+      directoryWidth: (j['directoryWidth'] as num? ?? 180).toDouble().clamp(
+        140,
+        280,
       ),
+      sidebar: (j['sidebar'] as num? ?? 239).toDouble().clamp(200, 400),
+      terminalRatio: (j['terminalRatio'] as num? ?? .8412705975233326)
+          .toDouble()
+          .clamp(.25, .85),
     );
   }
   AppData copy() => AppData.fromJson(jsonDecode(jsonEncode(toJson())));

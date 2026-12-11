@@ -1,3 +1,4 @@
+import 'error_message.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:dartssh2/dartssh2.dart';
@@ -10,10 +11,11 @@ import 'dart:typed_data';
 
 class Connection extends ChangeNotifier {
   final Host host;
-  final terminal = Terminal(maxLines: 10000);
+  final Terminal terminal;
   SSHClient? client, jump;
   SSHSession? shell;
   SftpClient? sftp;
+  String? lastError;
   String status = '未连接', path = '.';
   List<SftpName> files = [];
   bool closed = false;
@@ -26,13 +28,15 @@ class Connection extends ChangeNotifier {
   final directoryCache = <String, List<SftpName>>{};
   final expandedDirectories = <String>{};
   String? directoryRoot;
-  Connection(this.host);
+  Connection(this.host, {Terminal? terminal})
+    : terminal = terminal ?? Terminal(maxLines: 10000);
   Future<void> connect(
     Store store,
     AppData data,
     Future<bool> Function(String, String, bool) verify,
   ) async {
     status = '连接中';
+    lastError = null;
     notifyListeners();
     try {
       Future<SSHClient> open(Host h, SSHSocket socket) async {
@@ -113,7 +117,7 @@ class Connection extends ChangeNotifier {
           .listen(
             terminal.write,
             onError: (Object error) {
-              if (!closed) terminal.write("\r\n$error\r\n");
+              if (!closed) terminal.write("\r\n${errorMessage(error)}\r\n");
             },
           );
       shell!.stderr
@@ -122,7 +126,7 @@ class Connection extends ChangeNotifier {
           .listen(
             terminal.write,
             onError: (Object error) {
-              if (!closed) terminal.write("\r\n$error\r\n");
+              if (!closed) terminal.write("\r\n${errorMessage(error)}\r\n");
             },
           );
       terminal.onOutput = (s) => shell?.write(utf8.encode(s));
@@ -153,7 +157,8 @@ class Connection extends ChangeNotifier {
           onError: (Object error) {
             if (!closed) {
               _metricsTimer?.cancel();
-              status = '连接中断：$error';
+              lastError = errorMessage(error);
+              status = '连接中断';
               notifyListeners();
             }
           },
@@ -167,10 +172,11 @@ class Connection extends ChangeNotifier {
         sftp = await client!.sftp();
         await list(host.directory);
       } catch (e) {
-        terminal.write('\r\n文件浏览不可用：$e\r\n');
+        terminal.write('\r\n文件浏览不可用：${errorMessage(e)}\r\n');
       }
     } catch (e) {
-      status = '连接失败：$e';
+      lastError = errorMessage(e);
+      status = '连接失败';
       client?.close();
       jump?.close();
       if (!closed) notifyListeners();

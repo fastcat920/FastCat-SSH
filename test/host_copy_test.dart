@@ -83,12 +83,22 @@ void main() {
       await copy();
       await tester.enterText(field('名称'), '新服务器');
       store.failSave = true;
-      await tester.tap(find.text('保存'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('保存'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(store.data.hosts, hasLength(1));
       expect(store.savedCredentials.keys, ['source']);
       store.failSave = false;
-      await tester.tap(find.text('保存'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('保存'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(store.data.hosts, hasLength(2));
       final copied = store.data.hosts.last;

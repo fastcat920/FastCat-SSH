@@ -6,9 +6,9 @@ class MainFlutterWindow: NSWindow {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
-    self.setFrame(NSRect(x: windowFrame.origin.x, y: windowFrame.origin.y, width: 1280, height: 820), display: true)
-    self.minSize = NSSize(width: 390, height: 540)
-    self.title = "FastCat SSH"
+    self.setFrame(NSRect(x: windowFrame.origin.x, y: windowFrame.origin.y, width: 1088, height: 735), display: true)
+    self.contentMinSize = NSSize(width: 1000, height: 700)
+    self.title = "FC SSH"
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

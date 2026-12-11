@@ -1,3 +1,4 @@
+import '../core/error_message.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:dartssh2/dartssh2.dart';
@@ -129,7 +130,7 @@ class _HostEditorState extends State<HostEditor> {
         if (mounted) Navigator.pop(context);
       }
     } catch (e) {
-      if (mounted) setState(() => error = '保存失败，输入内容已保留。$e');
+      if (mounted) setState(() => error = '保存失败，输入内容已保留。${errorMessage(e)}');
     } finally {
       if (mounted) setState(() => saving = false);
     }

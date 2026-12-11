@@ -1,3 +1,4 @@
+import '../core/error_message.dart';
 import 'dart:convert';
 import 'dart:async';
 import 'dart:math' as math;
@@ -15,6 +16,7 @@ import 'code_editor.dart';
 import 'session_tabs.dart';
 import 'terminal_selection_scroll.dart';
 import 'terminal_mobile_keys.dart';
+import 'connection_status_bar.dart';
 import '../core/host_metrics.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -69,6 +71,8 @@ class _WorkspaceState extends State<Workspace> {
   final directorySelectionKey = GlobalKey();
   final command = SyntaxController();
   final catalogScroll = ScrollController();
+  final fileHorizontalScroll = ScrollController();
+  bool toolsExpanded = false;
   final catalogKey = GlobalKey();
   Timer? catalogDragTimer;
   Offset? catalogDragPosition;
@@ -83,6 +87,10 @@ class _WorkspaceState extends State<Workspace> {
   Future<void> load() async {
     try {
       data = await widget.store.load();
+      final openGroup = data.groups
+          .where((g) => !data.collapsedGroups.contains(g))
+          .firstOrNull;
+      data.collapsedGroups = data.groups.where((g) => g != openGroup).toList();
       backgroundPath = await widget.store.backgroundImage();
       if (!data.categories.contains(selectedCategory)) {
         selectedCategory = data.categories.firstOrNull ?? '';
@@ -93,7 +101,7 @@ class _WorkspaceState extends State<Workspace> {
         widget.onAppearanceChanged?.call(data);
       }
     } catch (e) {
-      if (mounted) setState(() => loadError = '$e');
+      if (mounted) setState(() => loadError = errorMessage(e));
     }
   }
 
@@ -107,6 +115,7 @@ class _WorkspaceState extends State<Workspace> {
     command.dispose();
     catalogDragTimer?.cancel();
     catalogScroll.dispose();
+    fileHorizontalScroll.dispose();
     composerName.dispose();
     composerNameFocus.dispose();
     searchInput.dispose();
@@ -126,7 +135,7 @@ class _WorkspaceState extends State<Workspace> {
     try {
       await action();
     } catch (e) {
-      message('$e');
+      message(errorMessage(e));
     }
   }
 
@@ -208,6 +217,9 @@ class _WorkspaceState extends State<Workspace> {
           final next = data.copy();
           next.hosts.removeWhere((h) => h.id == host.id);
           next.hosts.add(host);
+          next.collapsedGroups = next.groups
+              .where((g) => g != host.group)
+              .toList();
           if (!next.groups.contains(host.group)) next.groups.add(host.group);
           await widget.store.setCredential(host.id, jsonEncode(credentials));
           try {
@@ -226,13 +238,24 @@ class _WorkspaceState extends State<Workspace> {
     );
   }
 
-  Future<void> connect(Host h) async {
-    final s = Connection(h);
-    terminalControllers[s] = TerminalController();
+  Future<void> connect(Host h, {Connection? replacing}) async {
+    final index = replacing == null ? -1 : sessions.indexOf(replacing);
+    final controller = replacing == null
+        ? null
+        : terminalControllers.remove(replacing);
+    replacing?.removeListener(refresh);
+    replacing?.dispose();
+    final s = Connection(h, terminal: replacing?.terminal);
+    terminalControllers[s] = controller ?? TerminalController();
     s.addListener(refresh);
     setState(() {
-      sessions.add(s);
-      active = sessions.length - 1;
+      if (index >= 0) {
+        sessions[index] = s;
+        active = index;
+      } else {
+        sessions.add(s);
+        active = sessions.length - 1;
+      }
       mobilePage = 1;
     });
     await run(() async {
@@ -245,10 +268,50 @@ class _WorkspaceState extends State<Workspace> {
           action: '信任并连接',
         ),
       );
+      if (s.status == '已连接') {
+        data.recentHosts.remove(h.id);
+        data.recentHosts.insert(0, h.id);
+        if (data.recentHosts.length > 30) data.recentHosts.removeLast();
+      }
       if (s.directoryReady) data.visit(h.id, s.path);
       if (mounted && current == s) path.text = s.path;
       await save();
     });
+  }
+
+  Future<void> showRecentHosts() async {
+    final hosts = [
+      for (final id in data.recentHosts) ...data.hosts.where((h) => h.id == id),
+    ];
+    final selected = await showDialog<Host>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('历史服务器'),
+        content: SizedBox(
+          width: 440,
+          height: 360,
+          child: hosts.isEmpty
+              ? const Center(child: Text('暂无连接记录'))
+              : ListView(
+                  children: [
+                    for (final host in hosts)
+                      ListTile(
+                        title: Text('${host.group} | ${host.name}'),
+                        subtitle: Text(host.address),
+                        onTap: () => Navigator.pop(context, host),
+                      ),
+                  ],
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+    if (selected != null && mounted) await connect(selected);
   }
 
   void refresh() {
@@ -291,11 +354,10 @@ class _WorkspaceState extends State<Workspace> {
       IconButton(tooltip: tip, onPressed: f, icon: Icon(i, size: 20));
   Future<void> toggleGroup(String group) async {
     setState(() {
-      if (data.collapsedGroups.contains(group)) {
-        data.collapsedGroups.remove(group);
-      } else {
-        data.collapsedGroups.add(group);
-      }
+      final opening = data.collapsedGroups.contains(group);
+      data.collapsedGroups = data.groups
+          .where((g) => !opening || g != group)
+          .toList();
     });
     await save();
   }
@@ -419,7 +481,15 @@ class _WorkspaceState extends State<Workspace> {
       h.os == 'Windows' ? Icons.desktop_windows : Icons.dns_outlined,
       size: 21,
     ),
-    title: Text(h.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+    title: Text(
+      h.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: Theme.of(context).colorScheme.primary,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
     subtitle: Text(
       '${h.username}@${h.address}',
       maxLines: 1,
@@ -449,22 +519,29 @@ class _WorkspaceState extends State<Workspace> {
     ),
   );
   Widget sidebar() => Material(
-    color: Theme.of(context).colorScheme.surfaceContainer,
+    color: MediaQuery.sizeOf(context).width < 760
+        ? Theme.of(context).scaffoldBackgroundColor
+        : Theme.of(context).colorScheme.surfaceContainer,
     child: Column(
       children: [
         Padding(
           padding: EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(
-                Icons.terminal,
-                color: Theme.of(context).colorScheme.primary,
+              Image.asset(
+                'assets/branding/fastcat.png',
+                width: 28,
+                height: 28,
+                semanticLabel: 'FC SSH',
               ),
               SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'FastCat SSH',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 19),
+                  'FC SSH',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: desktopUI ? 16 : 19,
+                  ),
                 ),
               ),
               icon(
@@ -558,8 +635,7 @@ class _WorkspaceState extends State<Workspace> {
                     ),
                   ),
                 ),
-                if (!data.collapsedGroups.contains(group) ||
-                    search.isNotEmpty) ...[
+                if (!data.collapsedGroups.contains(group)) ...[
                   for (final h in data.hosts.where(
                     (h) =>
                         h.group == group &&
@@ -604,7 +680,7 @@ class _WorkspaceState extends State<Workspace> {
     builder: (context, bounds) => Column(
       children: [
         SizedBox(
-          height: 46,
+          height: desktopUI ? 32 : 46,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -637,11 +713,11 @@ class _WorkspaceState extends State<Workspace> {
                 '切换双会话分屏',
                 () => setState(() => split = !split),
               ),
+              icon(Icons.history, '历史服务器', () => run(showRecentHosts)),
               icon(Icons.refresh, '重新连接', () {
                 final h = current?.host;
                 if (h != null) {
-                  close(active);
-                  connect(h);
+                  if (current?.status != '连接中') connect(h, replacing: current);
                 }
               }),
             ],
@@ -669,10 +745,11 @@ class _WorkspaceState extends State<Workspace> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.terminal,
-                          size: 52,
-                          color: Theme.of(context).colorScheme.primary,
+                        Image.asset(
+                          'assets/branding/fastcat.png',
+                          width: 64,
+                          height: 64,
+                          semanticLabel: 'FC SSH',
                         ),
                         SizedBox(height: 16),
                         Text('你的服务器工作区', style: TextStyle(fontSize: 24)),
@@ -725,34 +802,10 @@ class _WorkspaceState extends State<Workspace> {
                   }),
           ),
         if (current != null)
-          Container(
-            height: 28,
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            color: Theme.of(context).colorScheme.surfaceContainer,
-            child: Row(
-              children: [
-                Icon(
-                  Icons.circle,
-                  size: 7,
-                  color: current!.status == '已连接'
-                      ? Theme.of(context).colorScheme.primary
-                      : Colors.orange,
-                ),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    current!.status,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11),
-                  ),
-                ),
-                Text(
-                  '${current!.host.os} · SSH',
-                  style: TextStyle(fontSize: 11),
-                ),
-              ],
-            ),
+          ConnectionStatusBar(
+            host: current!.host,
+            status: current!.status,
+            error: current!.lastError,
           ),
       ],
     ),
@@ -765,7 +818,7 @@ class _WorkspaceState extends State<Workspace> {
             TextButton(
               onPressed: () => setState(() => tool = i),
               child: Text(
-                ['文件目录', '命令库'][i],
+                ['命令库', '文件目录'][i],
                 style: TextStyle(
                   color: tool == i
                       ? Theme.of(context).colorScheme.primary
@@ -774,6 +827,13 @@ class _WorkspaceState extends State<Workspace> {
               ),
             ),
           Spacer(),
+          if (desktopUI) ...[
+            icon(
+              toolsExpanded ? Icons.fullscreen_exit : Icons.fullscreen,
+              toolsExpanded ? '还原工具区' : '最大化工具区',
+              () => setState(() => toolsExpanded = !toolsExpanded),
+            ),
+          ],
           if (current?.client != null)
             icon(
               Icons.route_outlined,
@@ -783,10 +843,11 @@ class _WorkspaceState extends State<Workspace> {
                 message('SOCKS5：127.0.0.1:$p（关闭会话时停止）');
               }),
             ),
+          icon(Icons.history, '历史命令', () => run(showCommandHistory)),
         ],
       ),
       Divider(height: 1),
-      Expanded(child: tool == 0 ? filesPanel() : snippetsPanel()),
+      Expanded(child: tool == 0 ? snippetsPanel() : filesPanel()),
     ],
   );
   Future<void> removeDirectoryRecord(
@@ -840,113 +901,126 @@ class _WorkspaceState extends State<Workspace> {
     final s = current;
     return Column(
       children: [
-        Padding(
-          padding: EdgeInsets.all(8),
-          child: Row(
-            children: [
-              Expanded(
-                child: AppInput(
-                  controller: path,
-                  label: '远程目录',
-                  hint: s?.path ?? '连接后浏览目录',
-                  code: true,
-                  enabled: s?.sftp != null,
-                  action: TextInputAction.go,
-                  onSubmitted: (value) {
-                    if (value.isNotEmpty) navigate(value);
-                  },
-                  prefix: Icon(Icons.folder_outlined, size: 18),
-                ),
-              ),
-              PopupMenuButton<String>(
-                tooltip: '目录历史',
-                icon: Icon(Icons.history),
-                onSelected: (p) => run(() async {
-                  if (p == '__clear') {
-                    data.history.clear();
-                    await save();
-                    setState(() {});
-                  } else {
-                    await navigate(p);
-                  }
-                }),
-                itemBuilder: (_) => [
-                  for (final p in data.history['global'] ?? <String>[])
-                    directoryRecordItem(context, p, favorite: false),
-                  PopupMenuItem(value: '__clear', child: Text('清空目录历史')),
-                ],
-              ),
-              PopupMenuButton<String>(
-                tooltip: '收藏目录',
-                icon: Icon(Icons.star_outline),
-                onSelected: (p) => run(() async {
-                  if (s == null) return;
-                  if (p == '__add') {
-                    data.favorites.putIfAbsent('global', () => []);
-                    if (!data.favorites['global']!.contains(s.path)) {
-                      data.favorites['global']!.add(s.path);
-                    }
-                    await save();
-                    setState(() {});
-                  } else {
-                    await navigate(p);
-                  }
-                }),
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: '__add',
-                    enabled: s?.directoryReady == true,
-                    child: Text('收藏当前目录'),
+        LayoutBuilder(
+          builder: (context, bounds) {
+            final addressBar = Padding(
+              padding: EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: AppInput(
+                      controller: path,
+                      label: '远程目录',
+                      hint: s?.path ?? '连接后浏览目录',
+                      code: true,
+                      enabled: s?.sftp != null,
+                      action: TextInputAction.go,
+                      onSubmitted: (value) {
+                        if (value.isNotEmpty) navigate(value);
+                      },
+                      prefix: Icon(Icons.folder_outlined, size: 18),
+                    ),
                   ),
-                  for (final p in data.favorites['global'] ?? <String>[])
-                    directoryRecordItem(context, p, favorite: true),
+                  PopupMenuButton<String>(
+                    tooltip: '目录历史',
+                    icon: Icon(Icons.history),
+                    onSelected: (p) => run(() async {
+                      if (p == '__clear') {
+                        data.history.clear();
+                        await save();
+                        setState(() {});
+                      } else {
+                        await navigate(p);
+                      }
+                    }),
+                    itemBuilder: (_) => [
+                      for (final p in data.history['global'] ?? <String>[])
+                        directoryRecordItem(context, p, favorite: false),
+                      PopupMenuItem(value: '__clear', child: Text('清空目录历史')),
+                    ],
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '收藏目录',
+                    icon: Icon(Icons.star_outline),
+                    onSelected: (p) => run(() async {
+                      if (s == null) return;
+                      if (p == '__add') {
+                        data.favorites.putIfAbsent('global', () => []);
+                        if (!data.favorites['global']!.contains(s.path)) {
+                          data.favorites['global']!.add(s.path);
+                        }
+                        await save();
+                        setState(() {});
+                      } else {
+                        await navigate(p);
+                      }
+                    }),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: '__add',
+                        enabled: s?.directoryReady == true,
+                        child: Text('收藏当前目录'),
+                      ),
+                      for (final p in data.favorites['global'] ?? <String>[])
+                        directoryRecordItem(context, p, favorite: true),
+                    ],
+                  ),
                 ],
               ),
-            ],
-          ),
-        ),
-        Row(
-          children: [
-            TextButton.icon(
-              onPressed: s?.sftp == null ? null : () => run(upload),
-              icon: Icon(Icons.upload, size: 18),
-              label: Text('上传'),
-            ),
-            TextButton.icon(
-              onPressed: s?.sftp == null
-                  ? null
-                  : () => run(() async {
-                      final name = await input(
-                        '新建目录',
-                        code: true,
-                        validator: fileNameError,
-                      );
-                      if (name == null || name.isEmpty) return;
-                      validateName(name);
-                      await s!.sftp!.mkdir(s.child(name));
-                      await navigate(s.path, target: s);
-                    }),
-              icon: Icon(Icons.create_new_folder_outlined, size: 18),
-              label: Text('新建目录'),
-            ),
-            IconButton(
-              tooltip: '上一级',
-              onPressed: () => navigate('${s?.path ?? '.'}/..'),
-              icon: const RotatedBox(
-                quarterTurns: 1,
-                child: Icon(Icons.subdirectory_arrow_left, size: 20),
-              ),
-            ),
-            icon(Icons.refresh, '刷新目录', () => navigate(s?.path ?? '.')),
-            Expanded(
-              child: Text(
-                transfer,
-                style: TextStyle(fontSize: 11),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+            );
+            final actions = Row(
+              children: [
+                TextButton.icon(
+                  onPressed: s?.sftp == null ? null : () => run(upload),
+                  icon: Icon(Icons.upload, size: 18),
+                  label: Text('上传'),
+                ),
+                TextButton.icon(
+                  onPressed: s?.sftp == null
+                      ? null
+                      : () => run(() async {
+                          final name = await input(
+                            '新建目录',
+                            code: true,
+                            validator: fileNameError,
+                          );
+                          if (name == null || name.isEmpty) return;
+                          validateName(name);
+                          await s!.sftp!.mkdir(s.child(name));
+                          await navigate(s.path, target: s);
+                        }),
+                  icon: Icon(Icons.create_new_folder_outlined, size: 18),
+                  label: Text('新建目录'),
+                ),
+                IconButton(
+                  tooltip: '上一级',
+                  onPressed: () => navigate('${s?.path ?? '.'}/..'),
+                  icon: const RotatedBox(
+                    quarterTurns: 1,
+                    child: Icon(Icons.subdirectory_arrow_left, size: 20),
+                  ),
+                ),
+                icon(Icons.refresh, '刷新目录', () => navigate(s?.path ?? '.')),
+                Expanded(
+                  child: Text(
+                    transfer,
+                    style: TextStyle(fontSize: 11),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            );
+            if (desktopUI && bounds.maxWidth >= 700) {
+              return Row(
+                children: [
+                  Expanded(child: addressBar),
+                  SizedBox(width: 310, child: actions),
+                ],
+              );
+            }
+            return Column(children: [addressBar, actions]);
+          },
         ),
         if (uploadTask != null || retryUpload != null)
           Row(
@@ -988,7 +1062,12 @@ class _WorkspaceState extends State<Workspace> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            width: (bounds.maxWidth * .35).clamp(100.0, 260.0),
+            width: desktopUI
+                ? data.directoryWidth.clamp(
+                    140.0,
+                    math.max(140.0, bounds.maxWidth * .4),
+                  )
+                : (bounds.maxWidth * .35).clamp(100.0, 260.0),
             child: Column(
               children: [
                 Padding(
@@ -1011,82 +1090,108 @@ class _WorkspaceState extends State<Workspace> {
               ],
             ),
           ),
-          VerticalDivider(width: 1),
+          GestureDetector(
+            onHorizontalDragUpdate: desktopUI
+                ? (d) => setState(
+                    () => data.directoryWidth =
+                        (data.directoryWidth + d.delta.dx).clamp(140, 280),
+                  )
+                : null,
+            onHorizontalDragEnd: desktopUI ? (_) => run(save) : null,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.resizeColumn,
+              child: Container(
+                width: 5,
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+            ),
+          ),
           Expanded(
             child: LayoutBuilder(
-              builder: (context, tableBounds) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SizedBox(
-                  width: math.max(920, tableBounds.maxWidth),
-                  child: Column(
-                    children: [
-                      SizedBox(
-                        height: 38,
-                        child: fileTableRow(const [
-                          '文件名',
-                          '大小',
-                          '类型',
-                          '修改时间',
-                          '权限',
-                        ], header: true),
-                      ),
-                      const Divider(height: 1),
-                      Expanded(
-                        child: files.isEmpty
-                            ? const Center(child: Text('此目录为空'))
-                            : ListView.builder(
-                                itemCount: files.length,
-                                itemBuilder: (context, i) {
-                                  final file = files[i];
-                                  final type = file.attr.isDirectory
-                                      ? '文件夹'
-                                      : file.attr.isSymbolicLink
-                                      ? '符号链接'
-                                      : file.filename.contains('.')
-                                      ? '${file.filename.split('.').last.toUpperCase()} 文件'
-                                      : '文件';
-                                  final stamp = file.attr.modifyTime == null
-                                      ? '—'
-                                      : DateTime.fromMillisecondsSinceEpoch(
-                                          file.attr.modifyTime! * 1000,
-                                        ).toLocal().toString().substring(0, 19);
-                                  return Material(
-                                    color: i.isEven
-                                        ? Theme.of(context).colorScheme.surface
-                                        : Theme.of(
-                                            context,
-                                          ).colorScheme.surfaceContainerLow,
-                                    child: InkWell(
-                                      onTap: () => run(
-                                        () => file.attr.isDirectory
-                                            ? navigate(
-                                                s.child(file.filename),
-                                                target: s,
-                                              )
-                                            : editFile(s, file),
-                                      ),
-                                      child: SizedBox(
-                                        height: 44,
-                                        child: fileTableRow(
-                                          [
-                                            file.filename,
-                                            file.attr.isDirectory
-                                                ? '—'
-                                                : formatBytes(file.attr.size),
-                                            type,
-                                            stamp,
-                                            permissionText(file.attr),
-                                          ],
-                                          file: file,
-                                          connection: s,
+              builder: (context, tableBounds) => Scrollbar(
+                controller: fileHorizontalScroll,
+                thumbVisibility: true,
+                notificationPredicate: (n) => n.metrics.axis == Axis.horizontal,
+                child: SingleChildScrollView(
+                  controller: fileHorizontalScroll,
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: math.max(640, tableBounds.maxWidth),
+                    child: Column(
+                      children: [
+                        SizedBox(
+                          height: 38,
+                          child: fileTableRow(const [
+                            '文件名',
+                            '大小',
+                            '类型',
+                            '修改时间',
+                            '权限',
+                          ], header: true),
+                        ),
+                        const Divider(height: 1),
+                        Expanded(
+                          child: files.isEmpty
+                              ? const Center(child: Text('此目录为空'))
+                              : ListView.builder(
+                                  itemCount: files.length,
+                                  itemBuilder: (context, i) {
+                                    final file = files[i];
+                                    final type = file.attr.isDirectory
+                                        ? '文件夹'
+                                        : file.attr.isSymbolicLink
+                                        ? '符号链接'
+                                        : file.filename.contains('.')
+                                        ? '${file.filename.split('.').last.toUpperCase()} 文件'
+                                        : '文件';
+                                    final stamp = file.attr.modifyTime == null
+                                        ? '—'
+                                        : DateTime.fromMillisecondsSinceEpoch(
+                                            file.attr.modifyTime! * 1000,
+                                          ).toLocal().toString().substring(
+                                            0,
+                                            19,
+                                          );
+                                    return Material(
+                                      color: i.isEven
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.surface
+                                          : Theme.of(
+                                              context,
+                                            ).colorScheme.surfaceContainerLow,
+                                      child: InkWell(
+                                        onTap: () => run(
+                                          () => file.attr.isDirectory
+                                              ? navigate(
+                                                  s.child(file.filename),
+                                                  target: s,
+                                                )
+                                              : editFile(s, file),
+                                        ),
+                                        child: SizedBox(
+                                          height: desktopUI ? 30 : 44,
+                                          child: fileTableRow(
+                                            [
+                                              file.filename,
+                                              file.attr.isDirectory
+                                                  ? '—'
+                                                  : formatBytes(file.attr.size),
+                                              type,
+                                              stamp,
+                                              permissionText(file.attr),
+                                            ],
+                                            file: file,
+                                            connection: s,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1126,9 +1231,9 @@ class _WorkspaceState extends State<Workspace> {
     children: [
       for (var i = 0; i < values.length; i++)
         Expanded(
-          flex: [5, 2, 2, 4, 3][i],
+          flex: [6, 2, 2, 4, 3][i],
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Row(
               children: [
                 if (i == 0 && file != null) ...[
@@ -1160,7 +1265,7 @@ class _WorkspaceState extends State<Workspace> {
           ),
         ),
       SizedBox(
-        width: 48,
+        width: 32,
         child: file == null
             ? null
             : PopupMenuButton<String>(
@@ -1217,7 +1322,9 @@ class _WorkspaceState extends State<Workspace> {
                   child: InkWell(
                     onTap: () => navigate(directory, target: s),
                     child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
+                      padding: EdgeInsets.symmetric(
+                        vertical: desktopUI ? 5 : 10,
+                      ),
                       child: Text(
                         label,
                         maxLines: 1,
@@ -1363,7 +1470,7 @@ class _WorkspaceState extends State<Workspace> {
       } catch (e) {
         if (mounted) {
           setState(() {
-            transfer = '上传未完成：$e';
+            transfer = '上传未完成：${errorMessage(e)}';
             retryUpload = perform;
           });
         }
@@ -1778,7 +1885,7 @@ class _WorkspaceState extends State<Workspace> {
         children: [
           LayoutBuilder(
             builder: (context, bounds) => Wrap(
-              spacing: 8,
+              spacing: desktopUI ? 4 : 8,
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
@@ -1794,7 +1901,9 @@ class _WorkspaceState extends State<Workspace> {
                             ? Theme.of(context).colorScheme.secondaryContainer
                             : Theme.of(context).colorScheme.surfaceContainerLow,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(
+                            desktopUI ? 6 : 8,
+                          ),
                           side: BorderSide(
                             color: selectedCategory == category
                                 ? Theme.of(context).colorScheme.primary
@@ -1817,20 +1926,20 @@ class _WorkspaceState extends State<Workspace> {
                                     }
                                   }),
                                   child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
+                                    padding: EdgeInsets.fromLTRB(
                                       8,
-                                      10,
+                                      desktopUI ? 5 : 10,
                                       2,
-                                      10,
+                                      desktopUI ? 5 : 10,
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(
+                                        Icon(
                                           Icons.folder_outlined,
-                                          size: 17,
+                                          size: desktopUI ? 16 : 17,
                                         ),
-                                        const SizedBox(width: 6),
+                                        const SizedBox(width: 4),
                                         Flexible(
                                           child: Text(
                                             category,
@@ -1848,12 +1957,21 @@ class _WorkspaceState extends State<Workspace> {
                               tooltip: '分类菜单 $category',
                               padding: EdgeInsets.zero,
                               style: IconButton.styleFrom(
-                                minimumSize: const Size(32, 40),
-                                maximumSize: const Size(32, 40),
+                                minimumSize: Size(
+                                  desktopUI ? 24 : 32,
+                                  desktopUI ? 30 : 40,
+                                ),
+                                maximumSize: Size(
+                                  desktopUI ? 24 : 32,
+                                  desktopUI ? 30 : 40,
+                                ),
                                 padding: EdgeInsets.zero,
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
-                              icon: const Icon(Icons.more_vert, size: 18),
+                              icon: Icon(
+                                Icons.more_vert,
+                                size: desktopUI ? 14 : 18,
+                              ),
                               onSelected: (action) =>
                                   run(() => manageCategory(category, action)),
                               itemBuilder: (_) => const [
@@ -1877,10 +1995,10 @@ class _WorkspaceState extends State<Workspace> {
               ],
             ),
           ),
-          const Divider(height: 16),
+          Divider(height: desktopUI ? 12 : 16),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: desktopUI ? 4 : 8,
+            runSpacing: desktopUI ? 4 : 8,
             children: [
               TextButton.icon(
                 onPressed: () => run(newComposer),
@@ -1900,15 +2018,20 @@ class _WorkspaceState extends State<Workspace> {
                       color: previewSnippetId == snippet.id
                           ? Theme.of(context).colorScheme.secondaryContainer
                           : Theme.of(context).colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(desktopUI ? 6 : 8),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
                             child: TextButton(
                               style: TextButton.styleFrom(
-                                padding: const EdgeInsets.fromLTRB(8, 8, 2, 8),
-                                minimumSize: const Size(0, 40),
+                                padding: EdgeInsets.fromLTRB(
+                                  8,
+                                  desktopUI ? 4 : 8,
+                                  2,
+                                  desktopUI ? 4 : 8,
+                                ),
+                                minimumSize: Size(0, desktopUI ? 30 : 40),
                                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                               onPressed: () =>
@@ -1923,12 +2046,21 @@ class _WorkspaceState extends State<Workspace> {
                           IconButton(
                             tooltip: '预览和编辑 ${snippet.name}',
                             style: IconButton.styleFrom(
-                              minimumSize: const Size(32, 40),
-                              maximumSize: const Size(32, 40),
+                              minimumSize: Size(
+                                desktopUI ? 24 : 32,
+                                desktopUI ? 30 : 40,
+                              ),
+                              maximumSize: Size(
+                                desktopUI ? 24 : 32,
+                                desktopUI ? 30 : 40,
+                              ),
                               padding: EdgeInsets.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            icon: const Icon(Icons.settings_outlined, size: 18),
+                            icon: Icon(
+                              Icons.settings_outlined,
+                              size: desktopUI ? 15 : 18,
+                            ),
                             onPressed: () => run(() => selectComposer(snippet)),
                           ),
                         ],
@@ -1960,8 +2092,8 @@ class _WorkspaceState extends State<Workspace> {
         );
       }
       if (MediaQuery.viewInsetsOf(context).bottom > 0) return commandComposer();
-      final height = (bounds.maxHeight * .32).clamp(220.0, 240.0);
-      if (bounds.maxHeight < 310) return commandComposer();
+      final height = (bounds.maxHeight * .32).clamp(250.0, 270.0);
+      if (bounds.maxHeight < 330) return commandComposer();
       return Column(
         children: [
           Expanded(child: commandCatalog()),
@@ -2053,7 +2185,7 @@ class _WorkspaceState extends State<Workspace> {
                 ),
               ),
             SizedBox(
-              height: 40,
+              height: desktopUI ? 32 : 40,
               child: Row(
                 children: [
                   Checkbox(
@@ -2136,9 +2268,9 @@ class _WorkspaceState extends State<Workspace> {
           ],
         ),
       );
-      if (bounds.maxHeight < 200) {
+      if (bounds.maxHeight < (desktopUI ? 200 : 250)) {
         return SingleChildScrollView(
-          child: SizedBox(height: 260, child: content()),
+          child: SizedBox(height: desktopUI ? 260 : 270, child: content()),
         );
       }
       return content();
@@ -2151,6 +2283,95 @@ class _WorkspaceState extends State<Workspace> {
       sendFeedback = value;
       sendFailed = error;
     });
+  }
+
+  Future<void> showCommandHistory() async {
+    final entries = await widget.store.commandHistory();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('历史命令'),
+          content: SizedBox(
+            width: 520,
+            height: 360,
+            child: entries.isEmpty
+                ? const Center(child: Text('暂无历史命令'))
+                : ListView.builder(
+                    itemCount: entries.length,
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      void select() {
+                        setState(() {
+                          previewSnippetId = null;
+                          composerName.clear();
+                          command.text = entry['body'] as String;
+                          draftAppendNewline = entry['newline'] as bool;
+                        });
+                        Navigator.pop(dialogContext);
+                      }
+
+                      return ListTile(
+                        title: Text(
+                          entry['body'] as String,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: select,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: '发送到当前终端',
+                              icon: const Icon(Icons.send),
+                              onPressed: () {
+                                Navigator.pop(dialogContext);
+                                run(
+                                  () => sendText(
+                                    entry['body'] as String,
+                                    direct: true,
+                                    expandParameters: false,
+                                    appendNewline: entry['newline'] as bool,
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              tooltip: '删除',
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () async {
+                                final next = [...entries]..removeAt(index);
+                                await widget.store.saveCommandHistory(next);
+                                update(() {
+                                  entries.clear();
+                                  entries.addAll(next);
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                if (!await confirm('清空历史命令', '确定删除全部历史命令吗？')) return;
+                await widget.store.saveCommandHistory([]);
+                update(entries.clear);
+              },
+              child: const Text('清空全部'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> sendText(
@@ -2171,7 +2392,7 @@ class _WorkspaceState extends State<Workspace> {
         expandParameters: expandParameters,
       );
     } catch (e) {
-      showSendFeedback('$e'.replaceFirst('Bad state: ', ''), error: true);
+      showSendFeedback(errorMessage(e), error: true);
     } finally {
       if (mounted) setState(() => commandSending = false);
     }
@@ -2223,6 +2444,13 @@ class _WorkspaceState extends State<Workspace> {
         s.send(commandWireText(text, appendNewline: appendNewline));
       } catch (_) {
         failed.add(s.host.name);
+      }
+    }
+    if (failed.length < targets.length) {
+      try {
+        await widget.store.recordCommand(text, appendNewline);
+      } catch (_) {
+        message('命令已发送，历史记录保存失败');
       }
     }
     if (failed.isNotEmpty) throw StateError('发送失败：${failed.join('、')}，请检查连接');
@@ -2468,11 +2696,23 @@ class _WorkspaceState extends State<Workspace> {
             onSecondaryTapUp: (details, offset) async {
               final action = await showMenu<String>(
                 context: context,
-                position: RelativeRect.fromLTRB(
-                  details.globalPosition.dx,
-                  details.globalPosition.dy,
-                  0,
-                  0,
+                position: RelativeRect.fromRect(
+                  Rect.fromLTWH(
+                    (Overlay.of(context).context.findRenderObject()!
+                            as RenderBox)
+                        .globalToLocal(details.globalPosition)
+                        .dx,
+                    (Overlay.of(context).context.findRenderObject()!
+                            as RenderBox)
+                        .globalToLocal(details.globalPosition)
+                        .dy,
+                    0,
+                    0,
+                  ),
+                  Offset.zero &
+                      (Overlay.of(context).context.findRenderObject()!
+                              as RenderBox)
+                          .size,
                 ),
                 items: [
                   PopupMenuItem(value: 'copy', child: Text('复制选中文字')),
@@ -2503,12 +2743,12 @@ class _WorkspaceState extends State<Workspace> {
     );
     if (choice == null) return;
     setState(() {
-      data.sidebar = 250;
+      data.sidebar = 239;
       data.terminalRatio = choice == '终端优先'
           ? .78
           : choice == '文件优先'
           ? .35
-          : .6;
+          : .8412705975233326;
     });
     await save();
   }
@@ -2718,27 +2958,40 @@ class _WorkspaceState extends State<Workspace> {
     }
     return Scaffold(
       bottomNavigationBar: MediaQuery.sizeOf(context).width < 760
-          ? NavigationBar(
-              selectedIndex: mobilePage,
-              onDestinationSelected: (i) => setState(() => mobilePage = i),
-              destinations: [
-                NavigationDestination(
-                  icon: Icon(Icons.dns_outlined),
-                  label: '服务器',
+          ? MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                padding: MediaQuery.paddingOf(context).copyWith(
+                  top: 0,
+                  bottom: MediaQuery.paddingOf(context).bottom.clamp(0.0, 12.0),
                 ),
-                NavigationDestination(icon: Icon(Icons.terminal), label: '终端'),
-                NavigationDestination(
-                  icon: Icon(Icons.folder_outlined),
-                  label: '工具',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  label: '设置',
-                ),
-              ],
+              ),
+              child: NavigationBar(
+                height: 56,
+                selectedIndex: mobilePage,
+                onDestinationSelected: (i) => setState(() => mobilePage = i),
+                destinations: [
+                  NavigationDestination(
+                    icon: Icon(Icons.dns_outlined),
+                    label: '服务器',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.terminal),
+                    label: '终端',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.folder_outlined),
+                    label: '工具',
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    label: '设置',
+                  ),
+                ],
+              ),
             )
           : null,
       body: SafeArea(
+        bottom: MediaQuery.sizeOf(context).width >= 760,
         child: Column(
           children: [
             if (busy) LinearProgressIndicator(),
@@ -2774,10 +3027,11 @@ class _WorkspaceState extends State<Workspace> {
                       Expanded(
                         child: LayoutBuilder(
                           builder: (_, b) {
+                            if (toolsExpanded) return tools();
                             final top = ((b.maxHeight - 5) * data.terminalRatio)
                                 .clamp(
                                   sessions.isEmpty ? 100.0 : 220.0,
-                                  (b.maxHeight - (tool == 1 ? 300 : 210)).clamp(
+                                  (b.maxHeight - 300).clamp(
                                     sessions.isEmpty ? 100.0 : 220.0,
                                     double.infinity,
                                   ),
@@ -2788,12 +3042,12 @@ class _WorkspaceState extends State<Workspace> {
                                 MouseRegion(
                                   cursor: SystemMouseCursors.resizeRow,
                                   child: GestureDetector(
-                                    onVerticalDragUpdate: (d) => setState(
-                                      () => data.terminalRatio =
+                                    onVerticalDragUpdate: (d) => setState(() {
+                                      data.terminalRatio =
                                           (data.terminalRatio +
                                                   d.delta.dy / b.maxHeight)
-                                              .clamp(.25, .85),
-                                    ),
+                                              .clamp(.25, .85);
+                                    }),
                                     onVerticalDragEnd: (_) => run(save),
                                     child: Container(
                                       height: 5,
