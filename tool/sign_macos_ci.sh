@@ -18,7 +18,7 @@ if [ -z "$identity" ]; then
   echo "Certificate must contain a valid Developer ID Application identity and private key." >&2
   exit 1
 fi
-security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$keychain_password" "$keychain" >/dev/null
 app="build/macos/Build/Products/Release/fastcat_ssh.app"
 # Sign nested executable code before sealing the application bundle.
 find "$app/Contents" -type f -print0 | while IFS= read -r -d '' file_path; do
