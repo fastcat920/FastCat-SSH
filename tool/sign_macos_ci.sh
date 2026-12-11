@@ -11,6 +11,7 @@ printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$certificate"
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
+security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
 security import "$certificate" -P "$CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
 security find-identity -v -p codesigning "$keychain"
 identity="$(security find-identity -v -p codesigning "$keychain" | sed -nE '/Developer ID Application:/s/.*[[:space:]]([A-F0-9]{40})[[:space:]].*/\1/p' | head -n 1)"
